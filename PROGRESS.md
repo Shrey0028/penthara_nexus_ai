@@ -1,0 +1,8 @@
+# PROGRESS.md
+- Phase 1: Implemented config, errors, auth/PERMISSIONS, SQLite+Supabase repos & schemas, services, idempotent Northstar seed, and tests 1,2,3,4,6,7,8,9,11 (9 passed, 1 Supabase skipped).
+  Decisions: Used Python 3.10 venv (`from __future__ import annotations`); `update_task_status` returns `{task, moved:False, warning}` on unmet prereqs unless PM passes `override=True`; brief-edit-since-rejection tracked via `activity_logs`.
+- Phase 2: Implemented Groq/fallback LLM layer (`services/llm.py`), role-filtered BaseAgent + executor + trace (`agents/base.py`), ClientPulse AI, DevFlow AI, `agents/smoke.py`, and tests 5 & 10 (11 passed, 1 Supabase skipped; fallback smoke chain 9 tool calls passed).
+  Decisions: Agent tool traces always execute through `execute_tool` even in fallback mode so UI "Agent actions" expander works identically with or without GROQ_API_KEY.
+- Phase 3: Built `ui_shared.py`, `app.py`, `pages/1_ClientPulse.py`, `pages/2_DevFlow.py`, `pages/3_Manager.py` using native Streamlit widgets (`st.bar_chart`, `st.data_editor`, `st.form`, `st.tabs`, "Agent actions" expander); fixed `SqliteRepo.insert_many` order preservation; all 4 pages verified via AppTest across Customer/Tech/PM and 11/12 pytest passed (1 Supabase skipped).
+  Decisions: Extracted `ui_shared.py` for shared sidebar/role-switcher/DB-LLM badges/trace rendering across multipage Streamlit scripts.
+- Phase 4: Created `requirements.txt`, `.env.example`, `.gitignore`, `.streamlit/secrets.toml.example`, and ≤15-line `README.md`; verified clean `git status` and committed `main` locally. Ready for §12 human handoff.

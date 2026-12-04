@@ -11,7 +11,7 @@ from ui_shared import render_sidebar, render_tool_trace
 
 st.set_page_config(page_title="ClientPulse AI", layout="wide")
 st.title("ClientPulse AI")
-st.caption("Customer intake, clarifications, and customer-visible status updates.")
+st.caption("Submit project briefs, answer clarification questions, and ask about customer-visible project status.")
 
 actor, _, db_mode = render_sidebar()
 
@@ -20,16 +20,18 @@ if actor.role not in {Role.CUSTOMER, Role.PM}:
     st.stop()
 
 if db_mode == "unavailable":
-    st.info("Database is unavailable. Reads/writes are paused.")
+    st.info("Database is unavailable. Reads and writes are paused.")
     st.stop()
 
 agent = ClientPulseAgent()
 
-# 1. New Project Intake
-st.subheader("1. New Project Intake")
+# A. Submit a Project Brief
+st.subheader("A. Submit a Project Brief")
+st.caption("Paste a customer request to extract structured project details, review them, and save for PM approval.")
+
 with st.form("cp_extract_form"):
     raw_request = st.text_area(
-        "Paste customer request",
+        "Customer request",
         placeholder="e.g., Build a SharePoint Document Management hub for Northstar Healthcare in 30 days with SSO, permissions, upload, and search.",
         height=110,
     )
@@ -47,14 +49,16 @@ if extract_btn:
         )
         if res["ok"]:
             st.session_state["extracted_brief"] = res["data"]
-            st.success(f"Brief extracted ({res['data'].get('extraction_mode', 'rule-based')}). Review and save below.")
+            st.success(f"Brief extracted ({res['data'].get('extraction_mode', 'rule-based')}). Review Project Details below.")
         else:
             st.error(res["error"])
 
 extracted = st.session_state.get("extracted_brief")
 if extracted:
+    if extracted.get("missing_info"):
+        st.warning("Missing information detected: " + "; ".join(extracted["missing_info"]))
     with st.form("cp_save_brief_form"):
-        st.markdown("**Review & Edit Extracted Brief**")
+        st.markdown("**Review Project Details**")
         b_name = st.text_input("Project Name", value=extracted.get("project_name", "Not specified"))
         b_client = st.text_input("Client Name", value=extracted.get("client_name", "Not specified"))
         b_desc = st.text_area("Description", value=extracted.get("description", ""))
@@ -102,7 +106,7 @@ if extracted:
 st.divider()
 
 if not actor.project_id:
-    st.info("Select or create a project to view status, clarifications, and customer Q&A.")
+    st.info("Select or create a project to view clarifications and ask about your project.")
     render_tool_trace(st.session_state["cp_trace"])
     st.stop()
 
@@ -114,7 +118,7 @@ except NexusError as exc:
     st.stop()
 
 proj_ctx = ctx["project"]
-st.subheader(f"2. Project Brief & Approval — {proj_ctx['name']}")
+st.markdown(f"### Active Project: {proj_ctx['name']}")
 c1, c2, c3 = st.columns(3)
 c1.metric("Status", proj_ctx["status"])
 c2.metric("Approval", proj_ctx["approval_status"])
@@ -124,25 +128,26 @@ if proj_ctx.get("approval_reason"):
     st.warning(f"Approval feedback (PM): {proj_ctx['approval_reason']}")
 
 if proj_ctx["approval_status"] in {"Pending", "Rejected"}:
-    with st.form("cp_edit_existing_brief"):
-        ed_name = st.text_input("Project Name", value=proj_ctx["name"])
-        ed_desc = st.text_area("Description", value=proj_ctx.get("description", ""))
-        ed_obj = st.text_input("Business Objective", value=proj_ctx.get("business_objective", ""))
-        ed_dur = st.text_input("Duration (text)", value=proj_ctx.get("duration_text", "Not specified"))
-        save_ed = st.form_submit_button("Update brief")
-    if save_ed:
-        try:
-            reqs = dict(proj_full.get("requirements") or {})
-            reqs["duration_text"] = ed_dur
-            projects.edit_brief(
-                actor,
-                actor.project_id,
-                {"name": ed_name, "description": ed_desc, "business_objective": ed_obj, "requirements": reqs},
-            )
-            st.success("Brief updated.")
-            st.rerun()
-        except NexusError as exc:
-            st.error(str(exc))
+    with st.expander("Edit Project Details (allowed while Pending or Rejected)", expanded=False):
+        with st.form("cp_edit_existing_brief"):
+            ed_name = st.text_input("Project Name", value=proj_ctx["name"])
+            ed_desc = st.text_area("Description", value=proj_ctx.get("description", ""))
+            ed_obj = st.text_input("Business Objective", value=proj_ctx.get("business_objective", ""))
+            ed_dur = st.text_input("Duration (text)", value=proj_ctx.get("duration_text", "Not specified"))
+            save_ed = st.form_submit_button("Update project details")
+        if save_ed:
+            try:
+                reqs = dict(proj_full.get("requirements") or {})
+                reqs["duration_text"] = ed_dur
+                projects.edit_brief(
+                    actor,
+                    actor.project_id,
+                    {"name": ed_name, "description": ed_desc, "business_objective": ed_obj, "requirements": reqs},
+                )
+                st.success("Project details updated.")
+                st.rerun()
+            except NexusError as exc:
+                st.error(str(exc))
 
 if proj_ctx["approval_status"] == "Rejected":
     if st.button("Resubmit brief for PM approval", key="btn_resubmit"):
@@ -153,8 +158,12 @@ if proj_ctx["approval_status"] == "Rejected":
         except NexusError as exc:
             st.error(str(exc))
 
-# 3. Clarifications
-st.subheader("3. Clarifications")
+st.divider()
+
+# B. Answer Clarification Questions
+st.subheader("B. Answer Clarification Questions")
+st.caption("Respond to open questions so the team can finalize scope and delivery.")
+
 all_clars = (proj_full.get("requirements") or {}).get("clarifications") or []
 if not all_clars:
     st.info("No clarification questions on this project.")
@@ -162,8 +171,9 @@ else:
     for idx, item in enumerate(all_clars):
         q_text = item.get("q", "")
         a_text = item.get("a", "")
+        badge = "Answered" if str(a_text).strip() else "Pending"
         with st.form(f"clar_form_{idx}"):
-            st.write(f"**Q{idx + 1}:** {q_text}")
+            st.write(f"**Q{idx + 1} ({badge}):** {q_text}")
             ans_input = st.text_input("Your answer", value=a_text, key=f"clar_ans_{idx}")
             save_clar = st.form_submit_button("Save answer")
         if save_clar:
@@ -174,75 +184,92 @@ else:
                 st.session_state["cp_trace"],
             )
             if res["ok"]:
-                st.success("Clarification saved.")
+                st.success("Clarification answer saved.")
                 st.rerun()
             else:
                 st.error(res["error"])
 
-# 4. Customer-visible Milestones & Tasks
-st.subheader("4. Customer-Visible Progress")
-if ctx["milestones"]:
-    st.dataframe(ctx["milestones"], width="stretch")
-else:
-    st.info("No customer-visible milestones yet.")
+st.divider()
 
-if ctx["tasks"]:
-    st.dataframe(ctx["tasks"], width="stretch")
-else:
-    st.info("No customer-visible tasks yet.")
+# C. Ask About Your Project
+st.subheader("C. Ask About Your Project")
+st.caption("Ask questions grounded strictly in customer-visible milestones, tasks, and published updates.")
 
-# 5. Status Q&A Chat
-st.subheader("5. Status Q&A (ClientPulse AI)")
+suggested_questions = [
+    "What is the current project status?",
+    "Which milestones are completed?",
+    "What are the next steps?",
+    "Are there any pending clarifications?",
+]
+
+def _submit_qa(question_text: str) -> None:
+    run_res = agent.run(question_text, actor)
+    st.session_state["cp_trace"].extend(run_res["tool_trace"])
+    saved_in_trace = any(t.get("tool") == "save_customer_message" and t.get("ok") for t in run_res["tool_trace"])
+    if not saved_in_trace:
+        agent.execute_tool(
+            actor,
+            "save_customer_message",
+            {"msg": question_text, "reply": run_res["answer"]},
+            st.session_state["cp_trace"],
+        )
+    st.session_state["cp_chat_history"].append(
+        {"q": question_text, "a": run_res["answer"], "mode": run_res["mode"]}
+    )
+    st.rerun()
+
+scols = st.columns(4)
+for idx, sq in enumerate(suggested_questions):
+    if scols[idx].button(sq, key=f"sq_{idx}"):
+        _submit_qa(sq)
+
 with st.form("cp_qa_form"):
-    user_q = st.text_input("Ask about project status, milestones, or next steps", placeholder="What's the current status?")
+    user_q = st.text_input("Your question", placeholder="What is the current project status?")
     ask_btn = st.form_submit_button("Ask ClientPulse AI")
 
 if ask_btn:
     if not user_q.strip():
         st.error("Please enter a question.")
     else:
-        run_res = agent.run(user_q.strip(), actor)
-        st.session_state["cp_trace"].extend(run_res["tool_trace"])
-        # Ensure Q&A is logged to customer message history even if LLM answered directly without calling save_customer_message
-        saved_in_trace = any(t.get("tool") == "save_customer_message" and t.get("ok") for t in run_res["tool_trace"])
-        if not saved_in_trace:
-            agent.execute_tool(
-                actor,
-                "save_customer_message",
-                {"msg": user_q.strip(), "reply": run_res["answer"]},
-                st.session_state["cp_trace"],
-            )
-        st.session_state["cp_chat_history"].append(
-            {"q": user_q.strip(), "a": run_res["answer"], "mode": run_res["mode"]}
-        )
-        st.rerun()
+        _submit_qa(user_q.strip())
 
 for turn in reversed(st.session_state["cp_chat_history"]):
     with st.chat_message("user"):
         st.write(turn["q"])
     with st.chat_message("assistant"):
         st.write(turn["a"])
-        st.caption(f"Mode: {turn['mode']}")
+        st.caption(f"Response source: {turn['mode']}")
 
-# 6. Customer Update Draft (never auto-stored)
-st.subheader("6. Customer Update Draft")
-if st.button("Request customer update draft", key="btn_cp_draft"):
-    d_res = agent.execute_tool(actor, "generate_customer_update", {}, st.session_state["cp_trace"])
-    if d_res["ok"]:
-        st.session_state["cp_update_draft"] = d_res["data"]["draft"]
-        st.info("Draft generated (not saved to project updates until published by PM).")
+with st.expander("Customer-Visible Milestones, Tasks & Update Drafts", expanded=False):
+    st.markdown("**Visible Milestones**")
+    if ctx["milestones"]:
+        st.dataframe(ctx["milestones"], width="stretch")
     else:
-        st.error(d_res["error"])
+        st.info("No customer-visible milestones yet.")
 
-if st.session_state.get("cp_update_draft"):
-    edited_draft = st.text_area(
-        "Update draft (preview — not stored)",
-        value=st.session_state["cp_update_draft"],
-        height=130,
-        disabled=(actor.role != Role.PM),
-    )
-    if actor.role == Role.PM:
-        if st.button("Publish update (PM only)", key="btn_cp_publish"):
+    st.markdown("**Visible Tasks**")
+    if ctx["tasks"]:
+        st.dataframe(ctx["tasks"], width="stretch")
+    else:
+        st.info("No customer-visible tasks yet.")
+
+    st.markdown("**Customer Update Draft**")
+    if st.button("Request customer update draft", key="btn_cp_draft"):
+        d_res = agent.execute_tool(actor, "generate_customer_update", {}, st.session_state["cp_trace"])
+        if d_res["ok"]:
+            st.session_state["cp_update_draft"] = d_res["data"]["draft"]
+            st.info("Draft generated (not saved to project updates until published by PM).")
+        else:
+            st.error(d_res["error"])
+
+    if st.session_state.get("cp_update_draft"):
+        edited_draft = st.text_area(
+            "Update draft (preview — not stored)",
+            value=st.session_state["cp_update_draft"],
+            height=130,
+            disabled=(actor.role != Role.PM),
+        )
+        if actor.role == Role.PM and st.button("Publish update (PM only)", key="btn_cp_publish"):
             try:
                 projects.publish_customer_update(actor, actor.project_id, edited_draft)
                 st.session_state["cp_update_draft"] = ""
@@ -251,11 +278,10 @@ if st.session_state.get("cp_update_draft"):
             except NexusError as exc:
                 st.error(str(exc))
 
-# 7. Customer-visible Message & Update History
-st.subheader("7. Published Updates & Customer Messages")
-if not ctx["updates"]:
-    st.info("No customer-visible updates or messages yet.")
-else:
-    st.dataframe(ctx["updates"], width="stretch")
+    st.markdown("**Published Updates & Messages**")
+    if not ctx["updates"]:
+        st.info("No customer-visible updates or messages yet.")
+    else:
+        st.dataframe(ctx["updates"], width="stretch")
 
 render_tool_trace(st.session_state["cp_trace"])

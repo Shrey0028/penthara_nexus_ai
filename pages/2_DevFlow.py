@@ -12,7 +12,7 @@ from ui_shared import render_sidebar, render_tool_trace
 
 st.set_page_config(page_title="DevFlow AI", layout="wide")
 st.title("DevFlow AI")
-st.caption("Technical task breakdown, dependencies, blockers, rule-based risks, sprint planning, and stand-up.")
+st.caption("Create and manage technical tasks, dependencies, blockers, rule-based risks, sprint plans, and stand-up summaries.")
 
 actor, _, db_mode = render_sidebar()
 
@@ -21,11 +21,11 @@ if actor.role not in {Role.TECH, Role.PM}:
     st.stop()
 
 if db_mode == "unavailable":
-    st.info("Database is unavailable. Reads/writes are paused.")
+    st.info("Database is unavailable. Reads and writes are paused.")
     st.stop()
 
 if not actor.project_id:
-    st.info("Select a project in the sidebar to open DevFlow.")
+    st.info("Select a project in the sidebar to open DevFlow AI.")
     st.stop()
 
 try:
@@ -35,7 +35,7 @@ except NexusError as exc:
     st.stop()
 
 if proj["approval_status"] != "Approved":
-    st.warning(f"Project approval_status is '{proj['approval_status']}'. Generated tasks are DRAFT only and cannot be saved until PM approves.")
+    st.warning(f"Project approval status is '{proj['approval_status']}'. Generated tasks are DRAFT only and cannot be saved until PM approves.")
 elif proj["status"] == "On Hold":
     st.warning("Project is On Hold. Task generation and moving tasks to In Progress are blocked.")
 elif proj["status"] == "Completed":
@@ -43,8 +43,10 @@ elif proj["status"] == "Completed":
 
 agent = DevFlowAgent()
 
-# 1. Task Generation & PM Confirmation
-st.subheader("1. Task Breakdown Drafts")
+# 1. Create and Manage Technical Tasks
+st.subheader("1. Create and Manage Technical Tasks")
+st.caption("Generate work-package drafts from approved requirements, review them in the table, and let the PM confirm & save.")
+
 if st.button("Generate task drafts", key="btn_df_generate"):
     res = agent.execute_tool(actor, "generate_tasks_from_requirements", {}, st.session_state["df_trace"])
     if res["ok"]:
@@ -107,7 +109,6 @@ if st.session_state.get("draft_tasks"):
 
 st.divider()
 
-# Re-query current project records
 try:
     task_list = tasks.get_tasks(actor, actor.project_id)
     dep_list = dependencies.list_dependencies(actor, actor.project_id)
@@ -119,8 +120,10 @@ except NexusError as exc:
 
 task_by_id = {t["id"]: t for t in task_list}
 
-# 2. Task Table & Status / Blocker / Note Forms
-st.subheader("2. Saved Tasks & Execution")
+# 2. Task List and Task Status
+st.subheader("2. Task List and Task Status")
+st.caption("View saved tasks and update execution status. Moving to In Progress checks prerequisite tasks first.")
+
 if not task_list:
     st.info("No saved tasks yet.")
 else:
@@ -135,7 +138,7 @@ else:
                 "Progress %": t["progress"],
                 "Effort": f"{t['estimated_effort']} {t['effort_unit']}",
                 "Due Date": t.get("due_date") or "—",
-                "Visible": t["customer_visible"],
+                "Customer Visible": t["customer_visible"],
                 "Blocker": t.get("blocker_text") or "",
             }
             for t in task_list
@@ -143,44 +146,81 @@ else:
         width="stretch",
     )
 
-    col_a, col_b = st.columns(2)
-    with col_a:
-        with st.form("df_update_status_form"):
-            st.markdown("**Update Task Status**")
-            sel_tid = st.selectbox(
-                "Task",
-                options=[t["id"] for t in task_list],
-                format_func=lambda tid: f"{task_by_id[tid]['title']} [{task_by_id[tid]['status']}]",
+    with st.form("df_update_status_form"):
+        st.markdown("**Update Task Status**")
+        sel_tid = st.selectbox(
+            "Task",
+            options=[t["id"] for t in task_list],
+            format_func=lambda tid: f"{task_by_id[tid]['title']} [{task_by_id[tid]['status']}]",
+        )
+        new_status = st.selectbox("New Status", ["Backlog", "To Do", "In Progress", "Blocked", "In Review", "Done"])
+        new_prog = st.slider("Progress %", 0, 100, int(task_by_id[sel_tid]["progress"]))
+        status_note = st.text_input("Note / Blocker text (required for Blocked)")
+        pm_override = st.checkbox("PM override incomplete prerequisites", value=False, disabled=(actor.role != Role.PM))
+        upd_btn = st.form_submit_button("Update status")
+    if upd_btn:
+        try:
+            res = tasks.update_task_status(
+                actor,
+                sel_tid,
+                new_status,
+                progress=new_prog,
+                note=status_note or None,
+                blocker_text=status_note or None,
+                override=pm_override,
             )
-            new_status = st.selectbox("New Status", ["Backlog", "To Do", "In Progress", "Blocked", "In Review", "Done"])
-            new_prog = st.slider("Progress %", 0, 100, int(task_by_id[sel_tid]["progress"]))
-            status_note = st.text_input("Note / Blocker text (required for Blocked)")
-            pm_override = st.checkbox("PM override incomplete prerequisites", value=False, disabled=(actor.role != Role.PM))
-            upd_btn = st.form_submit_button("Update status")
-        if upd_btn:
-            try:
-                res = tasks.update_task_status(
-                    actor,
-                    sel_tid,
-                    new_status,
-                    progress=new_prog,
-                    note=status_note or None,
-                    blocker_text=status_note or None,
-                    override=pm_override,
-                )
-                if not res.get("moved", True):
-                    st.warning(res.get("warning", "Task status was not moved."))
-                else:
-                    if res.get("warning"):
-                        st.warning(res["warning"])
-                    st.success(f"Updated '{res['task']['title']}' to {res['task']['status']}.")
-                    st.rerun()
-            except NexusError as exc:
-                st.error(str(exc))
+            if not res.get("moved", True):
+                st.warning(res.get("warning", "Task status was not moved."))
+            else:
+                if res.get("warning"):
+                    st.warning(res["warning"])
+                st.success(f"Updated '{res['task']['title']}' to {res['task']['status']}.")
+                st.rerun()
+        except NexusError as exc:
+            st.error(str(exc))
 
-    with col_b:
+st.divider()
+
+# 3. Dependencies
+st.subheader("3. Dependencies")
+st.caption("Prerequisite links between tasks and downstream impact traversal (BFS).")
+
+if not dep_list:
+    st.info("No task dependencies defined.")
+else:
+    for d in dep_list:
+        t_child = task_by_id.get(d["task_id"], {}).get("title", d["task_id"])
+        t_par = task_by_id.get(d["depends_on_task_id"], {}).get("title", d["depends_on_task_id"])
+        st.write(f"- **{t_child}** depends on **{t_par}**")
+
+if task_list:
+    inspect_tid = st.selectbox(
+        "Inspect downstream impact for task",
+        options=[t["id"] for t in task_list],
+        format_func=lambda tid: task_by_id[tid]["title"],
+        key="df_downstream_sel",
+    )
+    if st.button("Check downstream dependencies", key="btn_df_downstream"):
+        ds_res = agent.execute_tool(actor, "get_downstream_dependencies", {"task_id": inspect_tid}, st.session_state["df_trace"])
+        if ds_res["ok"]:
+            if not ds_res["data"]:
+                st.info("No downstream tasks depend on this task.")
+            else:
+                st.warning("Downstream tasks: " + ", ".join(x["title"] for x in ds_res["data"]))
+        else:
+            st.error(ds_res["error"])
+
+st.divider()
+
+# 4. Blockers & Internal Notes
+st.subheader("4. Blockers and Internal Notes")
+st.caption("Flag blocked tasks to see downstream impact, and record internal-only engineering notes (never visible to customers).")
+
+col_b1, col_b2 = st.columns(2)
+with col_b1:
+    if task_list:
         with st.form("df_block_form"):
-            st.markdown("**Flag Task Blocked (with Downstream Impact)**")
+            st.markdown("**Flag Task Blocked**")
             blk_tid = st.selectbox(
                 "Task to Block",
                 options=[t["id"] for t in task_list],
@@ -208,55 +248,28 @@ else:
             else:
                 st.error(res["error"])
 
-# 3. Dependencies
-st.subheader("3. Dependencies & Downstream Impact")
-if not dep_list:
-    st.info("No task dependencies defined.")
-else:
-    for d in dep_list:
-        t_child = task_by_id.get(d["task_id"], {}).get("title", d["task_id"])
-        t_par = task_by_id.get(d["depends_on_task_id"], {}).get("title", d["depends_on_task_id"])
-        st.write(f"- **{t_child}** depends on **{t_par}**")
-
-if task_list:
-    inspect_tid = st.selectbox(
-        "Inspect downstream impact for task",
-        options=[t["id"] for t in task_list],
-        format_func=lambda tid: task_by_id[tid]["title"],
-        key="df_downstream_sel",
-    )
-    if st.button("Check downstream dependencies", key="btn_df_downstream"):
-        ds_res = agent.execute_tool(actor, "get_downstream_dependencies", {"task_id": inspect_tid}, st.session_state["df_trace"])
-        if ds_res["ok"]:
-            if not ds_res["data"]:
-                st.info("No downstream tasks depend on this task.")
-            else:
-                st.warning("Downstream tasks: " + ", ".join(x["title"] for x in ds_res["data"]))
+with col_b2:
+    with st.form("df_internal_note_form"):
+        st.markdown("**Add Internal Note**")
+        note_task = st.selectbox(
+            "Related task (optional)",
+            options=[""] + [t["id"] for t in task_list],
+            format_func=lambda tid: "Project-wide note" if tid == "" else task_by_id[tid]["title"],
+        )
+        note_txt = st.text_area("Internal note", height=80)
+        note_btn = st.form_submit_button("Add internal note")
+    if note_btn:
+        res = agent.execute_tool(
+            actor,
+            "add_internal_note",
+            {"text": note_txt, "task_id": note_task or None},
+            st.session_state["df_trace"],
+        )
+        if res["ok"]:
+            st.success("Internal note saved.")
+            st.rerun()
         else:
-            st.error(ds_res["error"])
-
-# 4. Internal Notes
-st.subheader("4. Internal Engineering Notes (never visible to Customer)")
-with st.form("df_internal_note_form"):
-    note_task = st.selectbox(
-        "Related task (optional)",
-        options=[""] + [t["id"] for t in task_list],
-        format_func=lambda tid: "Project-wide note" if tid == "" else task_by_id[tid]["title"],
-    )
-    note_txt = st.text_area("Internal note")
-    note_btn = st.form_submit_button("Add internal note")
-if note_btn:
-    res = agent.execute_tool(
-        actor,
-        "add_internal_note",
-        {"text": note_txt, "task_id": note_task or None},
-        st.session_state["df_trace"],
-    )
-    if res["ok"]:
-        st.success("Internal note saved.")
-        st.rerun()
-    else:
-        st.error(res["error"])
+            st.error(res["error"])
 
 if not internal_notes:
     st.info("No internal notes yet.")
@@ -266,9 +279,12 @@ else:
         width="stretch",
     )
 
-# 5. Deterministic Risk Engine
-st.subheader("5. Project Risk Analysis")
-st.caption("Rule-based detection — not a predictive model.")
+st.divider()
+
+# 5. Risk Register
+st.subheader("5. Risk Register")
+st.caption("Rule-based detection (R1–R6) — not a predictive model. Evaluates overdue tasks, blockers, due-soon low progress, and missing dates.")
+
 if st.button("Run risk analysis", key="btn_df_risks"):
     r_res = agent.execute_tool(actor, "calculate_project_risks", {}, st.session_state["df_trace"])
     if r_res["ok"]:
@@ -295,10 +311,13 @@ else:
         width="stretch",
     )
 
-# 6. Sprint Planner & Stand-up
-st.subheader("6. Sprint Plan & Daily Stand-up")
+st.divider()
+
+# 6. Sprint Planning & 7. Stand-up Summary
 col_s1, col_s2 = st.columns(2)
 with col_s1:
+    st.subheader("6. Sprint Planning")
+    st.caption("Deterministic priority-and-dependency packing within hour capacity.")
     cap = st.number_input("Sprint capacity (hours)", min_value=1, max_value=500, value=40, step=4)
     if st.button("Generate sprint plan", key="btn_df_sprint"):
         s_res = agent.execute_tool(actor, "generate_sprint_plan", {"capacity": float(cap)}, st.session_state["df_trace"])
@@ -318,11 +337,13 @@ with col_s1:
             st.error(s_res["error"])
 
 with col_s2:
+    st.subheader("7. Stand-up Summary")
+    st.caption("Current task snapshot generated from saved tasks, risks, and internal notes.")
     if st.button("Generate daily stand-up", key="btn_df_standup"):
         st_res = agent.execute_tool(actor, "generate_daily_standup", {}, st.session_state["df_trace"])
         if st_res["ok"]:
             st.markdown(st_res["data"]["standup"])
-            st.caption(f"Mode: {st_res['data']['mode']}")
+            st.caption(f"Response source: {st_res['data']['mode']}")
         else:
             st.error(st_res["error"])
 

@@ -49,29 +49,13 @@ def _reset_role_context() -> None:
 
 
 def render_sidebar() -> tuple[Actor, list[dict[str, Any]], str]:
-    """Render shared sidebar with DB/LLM badges, demo role switcher, and project selector."""
+    """Render clean sidebar with demo role switcher, project selector, and DB/LLM mode."""
     init_session_defaults()
     cfg = load_config()
     _, db_mode, db_badge = resolve_db_state(use_temp_demo=bool(st.session_state["use_temp_demo"]), cfg=cfg)
 
     with st.sidebar:
-        st.subheader("System Mode")
-        if db_mode == "unavailable":
-            st.error(db_badge)
-            if st.button("Use temporary local demo database", key="btn_use_temp_demo"):
-                st.session_state["use_temp_demo"] = True
-                st.rerun()
-        elif db_mode == "sqlite_temp":
-            st.warning(db_badge)
-        elif db_mode == "supabase":
-            st.success(db_badge)
-        else:
-            st.info(db_badge)
-
-        st.caption(f"LLM: {cfg.llm_badge}")
-        st.divider()
-
-        st.subheader("Demo role switcher — not real authentication")
+        st.markdown("### Demo role switcher — not real authentication")
         role_options = [Role.CUSTOMER.value, Role.TECH.value, Role.PM.value]
         current_role_val = st.session_state["active_role"]
         if current_role_val not in role_options:
@@ -89,7 +73,6 @@ def render_sidebar() -> tuple[Actor, list[dict[str, Any]], str]:
             st.rerun()
 
         role_enum = Role(chosen_role)
-        # List projects using current role (project.list is allowed for all 3 UI roles)
         projs: list[dict[str, Any]] = []
         if db_mode != "unavailable":
             try:
@@ -103,7 +86,7 @@ def render_sidebar() -> tuple[Actor, list[dict[str, Any]], str]:
             if selected_id not in id_list:
                 selected_id = id_list[0]
                 st.session_state["selected_project_id"] = selected_id
-            labels = {p["id"]: f"{p['name']} ({p['client_name']}) [{p['status']}/{p['approval_status']}]" for p in projs}
+            labels = {p["id"]: f"{p['name']} ({p['client_name']})" for p in projs}
             new_pid = st.selectbox(
                 "Active Project",
                 options=id_list,
@@ -119,6 +102,13 @@ def render_sidebar() -> tuple[Actor, list[dict[str, Any]], str]:
             st.session_state["selected_project_id"] = None
             st.info("No projects in database yet.")
 
+        st.divider()
+        st.caption(f"Database: {db_badge}")
+        if db_mode == "unavailable":
+            if st.button("Use temporary local demo database", key="btn_use_temp_demo"):
+                st.session_state["use_temp_demo"] = True
+                st.rerun()
+        st.caption(f"AI Mode: {cfg.llm_badge}")
         st.divider()
         st.caption(HONEST_LIMITATION)
 

@@ -1,18 +1,18 @@
-"""Project Manager Dashboard (PM only)."""
+"""Manager Dashboard (PM only)."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
 from database.seed import seed_database
-from services import dependencies, projects, risks, tasks
+from services import activity, dependencies, projects, risks, tasks
 from services.auth import Role
 from services.errors import NexusError
 from ui_shared import render_sidebar
 
 st.set_page_config(page_title="Manager Dashboard", layout="wide")
 st.title("Manager Dashboard")
-st.caption("Lifecycle governance, task & dependency edits, visibility controls, risk register, and customer publishing.")
+st.caption("Project health, lifecycle approvals, milestone status, risk register, customer visibility, and recent activity.")
 
 actor, _, db_mode = render_sidebar()
 
@@ -21,7 +21,7 @@ if actor.role != Role.PM:
     st.stop()
 
 if db_mode == "unavailable":
-    st.info("Database is unavailable. Reads/writes are paused.")
+    st.info("Database is unavailable. Reads and writes are paused.")
     st.stop()
 
 if st.button("Seed demo data (idempotent)", key="btn_pm_seed"):
@@ -33,7 +33,7 @@ if st.button("Seed demo data (idempotent)", key="btn_pm_seed"):
         st.error(str(exc))
 
 if not actor.project_id:
-    st.info("No project selected. Seed demo data above or create a project in ClientPulse.")
+    st.info("No project selected. Seed demo data above or create a project in ClientPulse AI.")
     st.stop()
 
 try:
@@ -44,21 +44,26 @@ try:
     risk_list = risks.list_risks(actor, actor.project_id)
     cust_updates = projects.list_customer_updates(actor, actor.project_id)
     int_notes = projects.list_internal_notes(actor, actor.project_id)
+    act_list = activity.list_activity(actor, actor.project_id, limit=20)
 except NexusError as exc:
     st.error(str(exc))
     st.stop()
 
 done_cnt = sum(1 for t in task_list if t["status"] == "Done")
+blocked_cnt = sum(1 for t in task_list if t["status"] == "Blocked")
 open_risks = sum(1 for r in risk_list if r["status"] != "Resolved")
+resolved_risks = sum(1 for r in risk_list if r["status"] == "Resolved")
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Project Status", proj["status"])
+m1, m2, m3, m4, m5 = st.columns(5)
+m1.metric("Project Health / Status", proj["status"])
 m2.metric("Approval Status", proj["approval_status"])
-m3.metric("Tasks Done", f"{done_cnt} / {len(task_list)}")
-m4.metric("Open Risks", open_risks)
+m3.metric("Task Progress", f"{done_cnt} / {len(task_list)}")
+m4.metric("Risks (Open / Resolved)", f"{open_risks} / {resolved_risks}")
+m5.metric("Blocked Tasks", blocked_cnt)
 
 # 1. Lifecycle Controls
 st.subheader("1. Project Lifecycle Controls")
+st.caption("Approve, reject, hold, resume, reopen, or complete the project. Invalid transitions are blocked.")
 with st.form("pm_lifecycle_form"):
     reason_input = st.text_input("Reason (required for Reject / Hold / Reopen Brief / Reopen Completed)")
     c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
@@ -88,20 +93,40 @@ for clicked, act_name in action_map:
         except NexusError as exc:
             st.error(str(exc))
 
-# 2. Task Status Chart
-st.subheader("2. Task Status Breakdown")
-if not task_list:
-    st.info("No tasks created yet.")
-else:
-    status_order = ["Backlog", "To Do", "In Progress", "Blocked", "In Review", "Done"]
-    counts_df = pd.DataFrame(
-        {"Count": [sum(1 for t in task_list if t["status"] == s) for s in status_order]},
-        index=status_order,
-    )
-    st.bar_chart(counts_df)
+# 2. Task Status & Milestone Status
+col_c1, col_c2 = st.columns(2)
+with col_c1:
+    st.subheader("2. Task Progress Breakdown")
+    if not task_list:
+        st.info("No tasks created yet.")
+    else:
+        status_order = ["Backlog", "To Do", "In Progress", "Blocked", "In Review", "Done"]
+        counts_df = pd.DataFrame(
+            {"Count": [sum(1 for t in task_list if t["status"] == s) for s in status_order]},
+            index=status_order,
+        )
+        st.bar_chart(counts_df)
 
-# 3. PM-only Task & Dependency Management
-st.subheader("3. PM Task, Milestone & Dependency Edits")
+with col_c2:
+    st.subheader("3. Milestone Status")
+    if not ms_list:
+        st.info("No milestones created yet.")
+    else:
+        st.dataframe(
+            [
+                {
+                    "Milestone": m["name"],
+                    "Status": m["status"],
+                    "Due Date": m.get("due_date") or "—",
+                    "Customer Visible": m["customer_visible"],
+                }
+                for m in ms_list
+            ],
+            width="stretch",
+        )
+
+# 4. PM-only Task & Dependency Management
+st.subheader("4. PM Task & Dependency Edits")
 col_e1, col_e2 = st.columns(2)
 with col_e1:
     if task_list:
@@ -143,8 +168,8 @@ with col_e2:
             except NexusError as exc:
                 st.error(str(exc))
 
-# 4. Customer Visibility Toggles
-st.subheader("4. Customer Visibility Controls")
+# 5. Customer Visibility Toggles
+st.subheader("5. Customer Visibility Controls")
 vc1, vc2 = st.columns(2)
 with vc1:
     st.markdown("**Milestones**")
@@ -175,8 +200,8 @@ with vc2:
                 except NexusError as exc:
                     st.error(str(exc))
 
-# 5. Risk Register
-st.subheader("5. Risk Register")
+# 6. Risk Register
+st.subheader("6. Risk Register")
 st.caption("Rule-based detection — not a predictive model.")
 if st.button("Recalculate risks", key="btn_pm_risks"):
     try:
@@ -193,8 +218,8 @@ else:
         width="stretch",
     )
 
-# 6. Pending Clarifications
-st.subheader("6. Pending Clarifications")
+# 7. Pending Clarifications
+st.subheader("7. Pending Clarifications")
 clars = (proj.get("requirements") or {}).get("clarifications") or []
 pending_clars = [c for c in clars if not str(c.get("a", "")).strip()]
 if not pending_clars:
@@ -203,8 +228,8 @@ else:
     for c in pending_clars:
         st.warning(f"Pending: {c['q']}")
 
-# 7. Customer-visible vs Internal Updates
-st.subheader("7. Updates & Internal Notes")
+# 8. Updates & Internal Notes
+st.subheader("8. Updates and Internal Notes")
 tab_cust, tab_int = st.tabs(["Customer-visible updates", "Internal notes"])
 with tab_cust:
     with st.form("pm_pub_update_form"):
@@ -237,3 +262,22 @@ with tab_int:
         st.info("No internal notes yet.")
     else:
         st.dataframe(int_notes, width="stretch")
+
+# 9. Recent Activity
+st.subheader("9. Recent Activity")
+if not act_list:
+    st.info("No activity logged for this project yet.")
+else:
+    st.dataframe(
+        [
+            {
+                "Time (UTC)": a["created_at"],
+                "Role": a["actor_role"],
+                "Action": a["action"],
+                "Entity": f"{a['entity_type']}:{a['entity_id'][:8]}",
+                "Details": str(a.get("details", {})),
+            }
+            for a in act_list
+        ],
+        width="stretch",
+    )
